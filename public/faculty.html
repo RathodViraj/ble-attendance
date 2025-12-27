@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Faculty Portal - BLE Attendance</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="container">
+    <h1>Faculty Portal <span class="badge">GATT Server</span></h1>
+    <p>Login and start a Bluetooth Low Energy attendance session. Session code is hidden and advertised via GATT.</p>
+
+    <div class="form-section" id="login-section">
+      <h2>Login</h2>
+      <form id="login-form">
+        <label>Email</label>
+        <input type="email" id="email" placeholder="faculty@example.com" required>
+        <label>Password</label>
+        <input type="password" id="password" placeholder="password123" required>
+        <button type="submit">Login</button>
+      </form>
+      <div class="status" id="login-status">Not logged in.</div>
+    </div>
+
+    <div class="form-section" id="session-section" style="display:none;">
+      <h2>Attendance Session</h2>
+      <p class="muted">Backend advertises a GATT service. Students scan and write enrollment via Web Bluetooth.</p>
+      <div class="grid-2">
+        <div>
+          <label>Session Status</label>
+          <div class="status" id="session-status">No active session.</div>
+        </div>
+        <div>
+          <label>Actions</label>
+          <button id="start-btn" type="button">Start Session</button>
+          <button id="stop-btn" type="button" style="display:none;">Stop Session</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="form-section" id="attendance-feed" style="display:none;">
+      <h2>Received Enrollments</h2>
+      <ul class="list" id="attendance-list">
+        <li class="muted">Waiting for students to respond...</li>
+      </ul>
+    </div>
+  </div>
+
+  <script>
+    const state = { token: null, sessionActive: false, pollInterval: null };
+
+    const loginForm = document.getElementById('login-form');
+    const loginStatus = document.getElementById('login-status');
+    const sessionSection = document.getElementById('session-section');
+    const attendanceFeed = document.getElementById('attendance-feed');
+    const sessionStatus = document.getElementById('session-status');
+    const startBtn = document.getElementById('start-btn');
+    const stopBtn = document.getElementById('stop-btn');
+    const attendanceList = document.getElementById('attendance-list');
+
+    const setStatus = (text) => { loginStatus.textContent = text; };
+
+    const appendAttendance = (enrollmentNumber) => {
+      if (attendanceList.firstElementChild && attendanceList.firstElementChild.classList.contains('muted')) {
+        attendanceList.innerHTML = '';
+      }
+      const li = document.createElement('li');
+      li.textContent = `${enrollmentNumber} - Present`;
+      attendanceList.prepend(li);
+    };
+
+    const pollSessionStatus = async () => {
+      if (!state.token || !state.sessionActive) return;
+      try {
+        const res = await fetch(`/api/session/status?token=${encodeURIComponent(state.token)}`);
+        const data = await res.json();
+        if (data.status === 'active') {
+          sessionStatus.textContent = `Session active (${data.enrollments.length} responses)`;
+          // Add any new enrollments
+          if (data.enrollments && Array.isArray(data.enrollments)) {
+            data.enrollments.forEach(({ enrollmentNumber }) => {
+              if (!Array.from(attendanceList.children).some((li) => li.textContent.includes(enrollmentNumber))) {
+                appendAttendance(enrollmentNumber);
+              }
+            });
+          }
+        } else {
+          sessionStatus.textContent = 'Session inactive.';
+          state.sessionActive = false;
+          clearInterval(state.pollInterval);
+          startBtn.style.display = 'block';
+          stopBtn.style.display = 'none';
+        }
+      } catch (err) {
+        console.error('Poll error:', err);
+      }
+    };
+
+    loginForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const email = document.getElementById('email').value;
+      const password = document.getElementById('password').value;
+      setStatus('Signing in...');
+      try {
+        const res = await fetch('/api/login/faculty', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Login failed');
+        state.token = data.token;
+        setStatus(`Authenticated as ${email}.`);
+        document.getElementById('login-section').style.display = 'none';
+        sessionSection.style.display = 'block';
+        attendanceFeed.style.display = 'block';
+      } catch (err) {
+        setStatus(err.message);
+      }
+    });
+
+    startBtn.addEventListener('click', async () => {
+      if (!state.token) return;
+      try {
+        const res = await fetch('/api/session/start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: state.token })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to start session');
+        state.sessionActive = true;
+        sessionStatus.textContent = 'Session active (0 responses)';
+        startBtn.style.display = 'none';
+        stopBtn.style.display = 'block';
+        attendanceList.innerHTML = '<li class="muted">Waiting for students to respond...</li>';
+        // Start polling for enrollments
+        state.pollInterval = setInterval(pollSessionStatus, 1000);
+      } catch (err) {
+        alert('Error starting session: ' + err.message);
+      }
+    });
+
+    stopBtn.addEventListener('click', async () => {
+      if (!state.token) return;
+      try {
+        clearInterval(state.pollInterval);
+        const res = await fetch('/api/session/stop', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: state.token })
+        });
+        const data = await res.json();
+        state.sessionActive = false;
+        sessionStatus.textContent = `Session stopped (${data.enrollments.length} total responses).`;
+        startBtn.style.display = 'block';
+        stopBtn.style.display = 'none';
+      } catch (err) {
+        alert('Error stopping session: ' + err.message);
+      }
+    });
+  </script>
+</body>
+</html>

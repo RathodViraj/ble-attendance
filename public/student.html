@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Student Portal - BLE Attendance</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="container">
+    <h1>Student Portal <span class="badge">GATT Client</span></h1>
+    <p>Login and scan for nearby BLE attendance session. Auto-send enrollment when detected.</p>
+
+    <div class="form-section" id="login-section">
+      <h2>Login</h2>
+      <form id="login-form">
+        <label>Email</label>
+        <input type="email" id="email" placeholder="student@example.com" required>
+        <label>Enrollment Number</label>
+        <input type="text" id="enrollment" placeholder="ENR001" required>
+        <label>Password</label>
+        <input type="password" id="password" placeholder="password123" required>
+        <button type="submit">Login</button>
+      </form>
+      <div class="status" id="login-status">Not logged in.</div>
+    </div>
+
+    <div class="form-section" id="scan-section" style="display:none;">
+      <h2>BLE Scan & Attendance</h2>
+      <p class="muted">Scans for faculty's attendance session (GATT service). Auto-sends enrollment when found.</p>
+      <div class="grid-2">
+        <div>
+          <label>Status</label>
+          <div class="status" id="scan-status">Ready to scan.</div>
+        </div>
+        <div>
+          <label>Actions</label>
+          <button id="scan-btn" type="button">Scan for Session</button>
+          <button id="stop-scan-btn" type="button" style="display:none;">Stop Scanning</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="form-section" id="history-section" style="display:none;">
+      <h2>Activity Log</h2>
+      <ul class="list" id="history-list">
+        <li class="muted">No activity yet.</li>
+      </ul>
+    </div>
+  </div>
+
+  <script>
+    const state = {
+      token: null,
+      enrollmentNumber: null,
+      device: null,
+      gattServer: null,
+      scanning: false,
+      serviceUuid: null,
+      enrollmentCharUuid: null,
+      bleAvailable: false
+    };
+
+    const loginForm = document.getElementById('login-form');
+    const loginStatus = document.getElementById('login-status');
+    const scanSection = document.getElementById('scan-section');
+    const historySection = document.getElementById('history-section');
+    const scanStatus = document.getElementById('scan-status');
+    const scanBtn = document.getElementById('scan-btn');
+    const stopScanBtn = document.getElementById('stop-scan-btn');
+    const historyList = document.getElementById('history-list');
+
+    const setStatus = (text) => { loginStatus.textContent = text; };
+
+    const appendHistory = (text) => {
+      if (historyList.firstElementChild && historyList.firstElementChild.classList.contains('muted')) {
+        historyList.innerHTML = '';
+      }
+      const li = document.createElement('li');
+      li.textContent = `${new Date().toLocaleTimeString()} - ${text}`;
+      historyList.prepend(li);
+    };
+
+    // Fetch BLE config from backend
+    const fetchBleConfig = async () => {
+      try {
+        const res = await fetch('/api/ble-config');
+        const config = await res.json();
+        state.serviceUuid = config.serviceUuid;
+        state.enrollmentCharUuid = config.enrollmentCharUuid;
+        state.bleAvailable = config.bleAvailable;
+        
+        if (navigator.bluetooth) {
+          appendHistory('BLE config loaded. Web Bluetooth available.');
+        } else if (state.bleAvailable) {
+          appendHistory('BLE config loaded. Web Bluetooth not supported; using HTTP fallback.');
+        } else {
+          appendHistory('BLE not available. Using HTTP fallback for testing.');
+        }
+      } catch (err) {
+        appendHistory(`Error loading BLE config: ${err.message}`);
+      }
+    };
+
+    // Connect via BLE and write enrollment
+    const connectAndSendEnrollmentBle = async (device) => {
+      try {
+        appendHistory(`Connecting to ${device.name || 'Unknown'}...`);
+        state.gattServer = await device.gatt.connect();
+        appendHistory('Connected to device.');
+
+        const service = await state.gattServer.getPrimaryService(state.serviceUuid);
+        appendHistory('Found attendance service.');
+
+        const characteristic = await service.getCharacteristic(state.enrollmentCharUuid);
+        appendHistory('Found enrollment characteristic.');
+
+        const enrollmentBuffer = new TextEncoder().encode(state.enrollmentNumber);
+        await characteristic.writeValue(enrollmentBuffer);
+        appendHistory(`Sent enrollment: ${state.enrollmentNumber}`);
+
+        device.gatt.disconnect();
+        appendHistory('Disconnected from device.');
+        scanStatus.textContent = 'Enrollment sent successfully!';
+      } catch (err) {
+        appendHistory(`Error communicating with device: ${err.message}`);
+        scanStatus.textContent = `Error: ${err.message}`;
+      }
+    };
+
+    // HTTP fallback for enrollment (same machine testing)
+    const sendEnrollmentHttp = async () => {
+      try {
+        appendHistory('Sending enrollment via HTTP (fallback)...');
+        const res = await fetch('/api/session/enroll', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: state.token, enrollmentNumber: state.enrollmentNumber })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to enroll');
+        appendHistory(`Sent enrollment (HTTP): ${state.enrollmentNumber}`);
+        scanStatus.textContent = 'Enrollment sent via HTTP!';
+      } catch (err) {
+        appendHistory(`HTTP enrollment error: ${err.message}`);
+        scanStatus.textContent = `Error: ${err.message}`;
+      }
+    };
+
+    loginForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const email = document.getElementById('email').value;
+      const enrollmentNumber = document.getElementById('enrollment').value;
+      const password = document.getElementById('password').value;
+      setStatus('Signing in...');
+      try {
+        const res = await fetch('/api/login/student', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, enrollmentNumber, password })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Login failed');
+        state.token = data.token;
+        state.enrollmentNumber = enrollmentNumber;
+        setStatus(`Authenticated as ${email}.`);
+        await fetchBleConfig();
+        document.getElementById('login-section').style.display = 'none';
+        scanSection.style.display = 'block';
+        historySection.style.display = 'block';
+      } catch (err) {
+        setStatus(err.message);
+      }
+    });
+
+    scanBtn.addEventListener('click', async () => {
+      state.scanning = true;
+      scanBtn.style.display = 'none';
+      stopScanBtn.style.display = 'block';
+      appendHistory('Starting enrollment...');
+
+      // Try Web Bluetooth first
+      if (navigator.bluetooth && state.bleAvailable) {
+        scanStatus.textContent = 'Scanning for BLE devices...';
+        try {
+          const device = await navigator.bluetooth.requestDevice({
+            filters: [{ services: [state.serviceUuid] }],
+            optionalServices: [state.serviceUuid]
+          });
+          if (device) {
+            appendHistory(`Device found: ${device.name || device.id}`);
+            await connectAndSendEnrollmentBle(device);
+          }
+        } catch (err) {
+          if (err.name !== 'NotFoundError') {
+            appendHistory(`BLE scan error: ${err.message}`);
+          } else {
+            appendHistory('No matching device found.');
+          }
+        }
+      } else {
+        // Fallback to HTTP enrollment
+        scanStatus.textContent = 'Using HTTP fallback...';
+        await sendEnrollmentHttp();
+      }
+
+      state.scanning = false;
+      scanBtn.style.display = 'block';
+      stopScanBtn.style.display = 'none';
+      scanStatus.textContent = 'Ready to scan.';
+    });
+
+    stopScanBtn.addEventListener('click', () => {
+      state.scanning = false;
+      scanBtn.style.display = 'block';
+      stopScanBtn.style.display = 'none';
+      scanStatus.textContent = 'Scan stopped.';
+      appendHistory('Scan stopped.');
+    });
+  </script>
+</body>
+</html>
